@@ -159,7 +159,7 @@ def main() -> int:
             log.info("loaded %d new rows in %.0fs (%.1f rows/s); total %d",
                      have - start_have, el, (have - start_have) / max(el, 1e-9), have)
         if not SKIP_INDEXES:
-            conn.execute("SET maintenance_work_mem = '1GB'")
+            conn.execute("SET maintenance_work_mem = '512MB'")
             for stmt in INDEXES:
                 t = time.time()
                 conn.execute(stmt)

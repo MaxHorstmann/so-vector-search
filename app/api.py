@@ -43,7 +43,8 @@ def create_app(pool=None, embed_fn: Optional[Callable] = None) -> FastAPI:
         if pool is None:
             from psycopg_pool import ConnectionPool
             app.state.pool = ConnectionPool(DATABASE_URL, min_size=1, max_size=8,
-                                            configure=_configure, open=True)
+                                            configure=_configure, open=True,
+                                            check=ConnectionPool.check_connection)
         else:
             app.state.pool = pool
         if embed_fn is None:
