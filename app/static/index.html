@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SO vector search</title>
+<style>
+  :root { --bg:#fff; --fg:#1d2330; --muted:#667085; --line:#e2e5ec; --accent:#2f6fed; --card:#f7f8fb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171f; --fg:#e8eaf0; --muted:#98a2b3; --line:#2a2f3c; --accent:#7aa2ff; --card:#1c2029; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,sans-serif; }
+  main { max-width:1200px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  form { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+  input, select, button { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
+  input[name=q] { flex:1 1 280px; }
+  input[name=tag] { width:140px; } input[type=number] { width:80px; }
+  button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+  label { display:flex; align-items:center; gap:4px; color:var(--muted); }
+  .cols { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); margin-top:16px; }
+  .col h2 { font-size:14px; text-transform:capitalize; margin:0 0 4px; }
+  .meta { color:var(--muted); font-size:12px; margin-bottom:8px; }
+  .r { padding:10px 0; border-top:1px solid var(--line); }
+  .r a.t { color:var(--accent); text-decoration:none; font-weight:600; }
+  .tags span { display:inline-block; font-size:12px; background:var(--card); border:1px solid var(--line); border-radius:4px; padding:0 6px; margin:4px 4px 0 0; cursor:pointer; }
+  .sub { color:var(--muted); font-size:12px; margin-top:2px; }
+  footer { margin-top:32px; color:var(--muted); font-size:12px; }
+  .err { color:#d92d20; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Stack Overflow semantic search</h1>
+  <form id="f">
+    <input name="q" placeholder="Search questions…" required autofocus>
+    <select name="mode">
+      <option value="compare">compare all</option>
+      <option>vector</option><option>keyword</option><option>hybrid</option>
+    </select>
+    <input name="tag" placeholder="tag filter">
+    <input name="limit" type="number" min="1" max="50" value="10" title="limit">
+    <input name="ef_search" type="number" min="1" max="1000" value="40" title="ef_search">
+    <label><input name="exact" type="checkbox"> exact</label>
+    <button>Search</button>
+  </form>
+  <div id="out" class="cols"></div>
+  <footer>Questions from Stack Overflow, licensed <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.
+  Each result links to the original question and its author.</footer>
+</main>
+<script>
+const f = document.getElementById('f'), out = document.getElementById('out');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function run(mode, p) {
+  const u = new URLSearchParams({ q: p.q, mode, limit: p.limit, ef_search: p.ef_search, exact: p.exact });
+  if (p.tag) u.set('tag', p.tag);
+  const r = await fetch('/search?' + u);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+function render(mode, d) {
+  const items = d.results.map(x => `
+    <div class="r">
+      <a class="t" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>
+      <div class="tags">${x.tags.map(t => `<span data-tag="${esc(t)}">${esc(t)}</span>`).join('')}</div>
+      <div class="sub">score ${x.score} · rank ${x.rank_score}
+        ${x.author ? ' · by ' + (x.author_url ? `<a href="${esc(x.author_url)}" target="_blank" rel="noopener">${esc(x.author)}</a>` : esc(x.author)) : ''}</div>
+    </div>`).join('') || '<div class="meta">No results.</div>';
+  return `<div class="col"><h2>${mode}</h2>
+    <div class="meta">${d.results.length} results · ${d.query_ms} ms (embed ${d.embed_ms}, db ${d.db_ms})</div>${items}</div>`;
+}
+f.addEventListener('submit', async e => {
+  e.preventDefault();
+  const fd = new FormData(f);
+  const p = { q: fd.get('q'), tag: fd.get('tag').trim(), limit: fd.get('limit'),
+              ef_search: fd.get('ef_search'), exact: fd.get('exact') ? 'true' : 'false' };
+  const modes = fd.get('mode') === 'compare' ? ['vector', 'keyword', 'hybrid'] : [fd.get('mode')];
+  out.innerHTML = '<div class="meta">Searching…</div>';
+  const res = await Promise.all(modes.map(m => run(m, p).then(d => render(m, d)).catch(err =>
+    `<div class="col"><h2>${m}</h2><div class="err">${esc(err.message)}</div></div>`)));
+  out.innerHTML = res.join('');
+});
+out.addEventListener('click', e => {
+  const t = e.target.dataset && e.target.dataset.tag;
+  if (t) { f.tag.value = t; f.requestSubmit(); }
+});
+</script>
+</body>
+</html>

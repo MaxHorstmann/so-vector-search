@@ -2,7 +2,27 @@
 
 A demo of semantic search over Stack Overflow questions using Postgres and pgvector.
 
-**Status:** nothing is implemented yet. This README is the spec.
+**Status:** milestones 1-7 implemented; see [Milestones](#milestones) and [Results](#results).
+
+## Quick start
+
+```bash
+cp .env.example .env            # optional; defaults work
+docker compose up -d --build    # db (waits for healthy) + api on :8000
+docker compose run --rm ingest  # downloads ~320 MB parquet, embeds, indexes
+# open http://localhost:8000      # web UI (compare vector / keyword / hybrid)
+curl "localhost:8000/search?q=read+csv+file&mode=hybrid&tag=python&limit=5"
+curl localhost:8000/health
+```
+
+- `INGEST_LIMIT` (default 10000) is the total row count to reach; re-running resumes and skips stored ids.
+  For 100k set `INGEST_LIMIT=100000` in `.env`. The 2024 file holds a limited number of questions; add more
+  files with `SOURCE_URLS` (comma-separated) to go further.
+- The first run downloads the embedding model (~90 MB) from Hugging Face into the `hf_cache` volume; no API keys needed.
+- Ingest drops the HNSW index while loading and rebuilds it (plus the GIN indexes) at the end.
+- Reset everything: `docker compose down -v`.
+- Tests: `pip install -r requirements-dev.txt && pytest` (run from the repo root).
+- Recall/latency: `docker compose run --rm ingest python bench.py` (env `BENCH_QUERIES`, `BENCH_K`).
 
 ## Goals
 
@@ -38,6 +58,9 @@ app/requirements.txt
 app/embed.py      # shared by ingest and API
 app/ingest.py
 app/api.py
+app/search.py     # vector/keyword/hybrid SQL, rank fusion
+app/bench.py      # recall + latency, HNSW vs. exact
+app/static/index.html  # web UI
 tests/
 ```
 
@@ -113,15 +136,46 @@ Return id, title, tags, score, URL, rank score and query time in ms.
 
 Also provide `GET /health`.
 
+## Results
+
+Measured on a 4-core CPU box, 100,000 questions (2024 Parquet file), `all-MiniLM-L6-v2`:
+
+- Ingest: ~42-45 rows/s on CPU (10k in ~4 min, 100k in ~33 min); HNSW build on 100k rows: ~20 s.
+- `EXPLAIN ANALYZE` (milestone 4): the vector query uses `Index Scan using questions_embedding_idx`
+  (~4.7 ms) vs. `Parallel Seq Scan` + top-N sort with `exact=true` (~156 ms). With a `tag` filter the
+  HNSW index is still used, with `hnsw.iterative_scan = strict_order`.
+- Recall/latency (`app/bench.py`, 200 random queries, k = 10, queries are stored embeddings):
+
+| setting | recall@10 | p50 ms | p95 ms |
+|---|---|---|---|
+| exact (no index) | 1.000 | 145.94 | 175.06 |
+| hnsw ef_search=10 | 0.975 | 1.17 | 1.67 |
+| hnsw ef_search=20 | 0.982 | 1.46 | 1.93 |
+| hnsw ef_search=40 (default) | 0.989 | 2.19 | 3.07 |
+| hnsw ef_search=80 | 0.993 | 3.22 | 4.87 |
+| hnsw ef_search=160 | 0.996 | 5.25 | 7.33 |
+| hnsw ef_search=320 | 0.999 | 8.53 | 11.90 |
+
+Behaviour notes:
+
+- HNSW returns at most `ef_search` rows, so the API uses `max(ef_search, limit)`.
+- `exact=true` disables index and bitmap scans for that transaction (`set_config(..., true)`).
+- Results include author name/link and the CC BY-SA licence; the UI footer credits the source.
+- Not run here: 1M rows (needs more source files via `SOURCE_URLS`), and a full `docker compose up --build`
+  from the committed Dockerfile (this sandbox blocks `download.pytorch.org` and its proxy CA is not trusted in
+  build containers). The same Dockerfile, with torch taken from PyPI instead of the CPU index, was built and
+  its API container served `/health` and `/search` against the compose db. Everything else was run natively
+  against the compose db.
+
 ## Milestones
 
-- [ ] 1. Compose file and schema; `db` is healthy and the extension loads
-- [ ] 2. Ingest 10k rows
-- [ ] 3. Vector search endpoint
-- [ ] 4. HNSW index; scale to 100k; confirm with `EXPLAIN ANALYZE` that it's used
-- [ ] 5. Keyword and hybrid modes, tag filter
-- [ ] 6. Recall and latency script (HNSW vs. exact)
-- [ ] 7. Minimal web UI
+- [x] 1. Compose file and schema; `db` is healthy and the extension loads
+- [x] 2. Ingest 10k rows
+- [x] 3. Vector search endpoint
+- [x] 4. HNSW index; scale to 100k; confirm with `EXPLAIN ANALYZE` that it's used
+- [x] 5. Keyword and hybrid modes, tag filter
+- [x] 6. Recall and latency script (HNSW vs. exact)
+- [x] 7. Minimal web UI
 
 ## Working notes for Claude Code
 
