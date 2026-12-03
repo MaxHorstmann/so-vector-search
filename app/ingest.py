@@ -134,6 +134,8 @@ def main() -> int:
         start_have, t0, last_log = have, time.time(), 0.0
         if have < LIMIT:
             embed.get_model()
+            # Bulk-load without the HNSW index; it is rebuilt below.
+            conn.execute("DROP INDEX IF EXISTS questions_embedding_idx")
             buf: list[dict] = []
             done = False
             for url in SOURCE_URLS:
