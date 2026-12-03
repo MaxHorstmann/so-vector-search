@@ -1,3 +1,17 @@
+x-app: &app
+  build: ./app
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER:-so}:${POSTGRES_PASSWORD:-so}@db:5432/${POSTGRES_DB:-so}
+    INGEST_LIMIT: ${INGEST_LIMIT:-10000}
+    SOURCE_URLS: ${SOURCE_URLS:-https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/posts/2024.parquet}
+    DATA_DIR: /data
+  volumes:
+    - ./data:/data
+    - hf_cache:/hf-cache
+  depends_on:
+    db:
+      condition: service_healthy
+
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -10,11 +24,24 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    shm_size: 256mb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  # One-off job: docker compose run --rm ingest
+  ingest:
+    <<: *app
+    profiles: ["ingest"]
+    command: ["python", "ingest.py"]
+
+  api:
+    <<: *app
+    ports:
+      - "8000:8000"
+
 volumes:
   pgdata:
+  hf_cache:
