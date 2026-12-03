@@ -115,7 +115,7 @@ Also provide `GET /health`.
 
 ## Milestones
 
-- [ ] 1. Compose file and schema; `db` is healthy and the extension loads
+- [x] 1. Compose file and schema; `db` is healthy and the extension loads
 - [ ] 2. Ingest 10k rows
 - [ ] 3. Vector search endpoint
 - [ ] 4. HNSW index; scale to 100k; confirm with `EXPLAIN ANALYZE` that it's used
