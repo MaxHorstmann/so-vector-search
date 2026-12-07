@@ -69,8 +69,27 @@ function render(mode, d) {
   return `<div class="col"><h2>${mode}</h2>
     <div class="meta">${d.results.length} results · ${d.query_ms} ms (embed ${d.embed_ms}, db ${d.db_ms})</div>${items}</div>`;
 }
-f.addEventListener('submit', async e => {
-  e.preventDefault();
+// Deep links: the form state lives in the URL (?q=...&mode=...&tag=...&limit=...&ef_search=...&exact=true).
+// Only non-default values are written, so links stay short.
+const DEFAULTS = { mode: 'compare', tag: '', limit: '10', ef_search: '40' };
+function formToUrl() {
+  const fd = new FormData(f), u = new URLSearchParams();
+  u.set('q', fd.get('q'));
+  for (const k of Object.keys(DEFAULTS)) {
+    const v = String(fd.get(k) ?? '').trim();
+    if (v !== DEFAULTS[k]) u.set(k, v);
+  }
+  if (fd.get('exact')) u.set('exact', 'true');
+  return '?' + u;
+}
+function urlToForm() {
+  const u = new URLSearchParams(location.search);
+  f.q.value = u.get('q') || '';
+  for (const k of Object.keys(DEFAULTS)) f[k].value = u.get(k) ?? DEFAULTS[k];
+  f.exact.checked = u.get('exact') === 'true';
+  return f.q.value.trim() !== '';
+}
+async function search() {
   const fd = new FormData(f);
   const p = { q: fd.get('q'), tag: fd.get('tag').trim(), limit: fd.get('limit'),
               ef_search: fd.get('ef_search'), exact: fd.get('exact') ? 'true' : 'false' };
@@ -79,7 +98,15 @@ f.addEventListener('submit', async e => {
   const res = await Promise.all(modes.map(m => run(m, p).then(d => render(m, d)).catch(err =>
     `<div class="col"><h2>${m}</h2><div class="err">${esc(err.message)}</div></div>`)));
   out.innerHTML = res.join('');
+}
+f.addEventListener('submit', e => {
+  e.preventDefault();
+  const url = formToUrl();
+  if (url !== location.search) history.pushState(null, '', url);
+  search();
 });
+window.addEventListener('popstate', () => { if (urlToForm()) search(); else out.innerHTML = ''; });
+if (urlToForm()) search();
 out.addEventListener('click', e => {
   const t = e.target.dataset && e.target.dataset.tag;
   if (t) { f.tag.value = t; f.requestSubmit(); }
