@@ -144,6 +144,68 @@ Return id, title, tags, score, URL, rank score and query time in ms.
 
 Also provide `GET /health`.
 
+## How it works
+
+**Embedding.** `app/embed.py` turns text into a vector: 384 `float32` numbers from
+`all-MiniLM-L6-v2`, L2-normalised to length 1. Texts with similar meaning get vectors that point in similar
+directions. Ingest embeds the title plus the first 1000 characters of the stripped body
+(`app/ingest.py`, `process_chunk`); the API embeds the user's query with the same function and model.
+Queries and documents must come from the same model, or the distances mean nothing.
+
+**Storage.** The vector is one column, `embedding vector(384)`, next to the title, body and tags. pgvector
+only stores it and compares vectors; it doesn't know how to embed text. The embedding step lives in Python.
+
+**Vector search** (`app/search.py`, `vector_search`). The query vector is computed in Python and sent as a
+parameter:
+
+```sql
+SELECT id, title, tags, score, owner_id, owner_name,
+       1 - (embedding <=> $1) AS rank_score
+FROM questions
+WHERE tags @> ARRAY['python']::text[]   -- only when ?tag= is given
+ORDER BY embedding <=> $1               -- ascending cosine distance
+LIMIT 10;
+```
+
+- `<=>` is pgvector's cosine distance: 0 for the same direction, about 1 for unrelated text, up to 2 for
+  opposite. It is an ordinary `ORDER BY` on a computed number; the nearest row comes first.
+- `rank_score = 1 - distance` is only for display, so that bigger means better. Scores are not
+  probabilities. Short queries against questions rarely score above ~0.5, so rely on the ordering.
+- The HNSW index (`questions_embedding_idx`) finds close candidates by walking a graph instead of computing
+  the distance for every row. It trades a little recall for speed (see [Results](#results)).
+  `exact=true` turns index scans off for the transaction, so Postgres computes every distance.
+- `ef_search` is the HNSW search width (default 40). With a `tag` filter, `hnsw.iterative_scan` keeps the
+  index scan going until enough rows pass the filter.
+
+Try it in `psql` (`docker compose exec db psql -U so -d so`), using a stored question as the query:
+
+```sql
+WITH q AS (SELECT embedding AS v FROM questions WHERE title ILIKE 'Merge query to upsert data%' LIMIT 1)
+SELECT id, left(title, 60) AS title, embedding <=> q.v AS distance, 1 - (embedding <=> q.v) AS rank_score
+FROM questions, q
+ORDER BY embedding <=> q.v
+LIMIT 5;
+```
+
+**Keyword search** uses the generated `fts` column (`to_tsvector('english', title || ' ' || body)`:
+lowercased, stop words dropped, words stemmed) with `websearch_to_tsquery`, ranked by `ts_rank_cd` and
+served by a GIN index. It matches words, not meaning, and the query terms are ANDed, so every term has to
+appear.
+
+**Hybrid** takes the top 50 from vector and keyword search and merges the two rankings with reciprocal rank
+fusion: each result scores the sum of `1 / (60 + rank)` over the lists it appears in (`rrf` in
+`app/search.py`).
+
+**Where vectors win, and where they don't.** On a 10k-row instance, "prevent the same record being inserted
+twice" returns nothing from keyword search, since no question contains all four words. Vector search returns
+questions about upserts, unique constraints and duplicate rows, which is the idea behind the query. In the
+other direction, exact tokens such as an error code (`EXC_BAD_ACCESS`) are better served by keyword search,
+which is why hybrid mode exists.
+
+The web UI keeps its form state in the URL, so you can share a link such as
+`http://localhost:8000/?q=prevent+the+same+record+being+inserted+twice` (add `&mode=vector` to show a single
+mode).
+
 ## Results
 
 Measured on a 4-core CPU box, 100,000 questions (2024 Parquet file), `all-MiniLM-L6-v2`:
