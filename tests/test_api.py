@@ -98,3 +98,38 @@ def test_limit_50_ok_and_exact_flag(client):
     r = client.get("/search", params={"q": "x", "limit": 50, "exact": "true", "ef_search": 100})
     assert r.status_code == 200
     assert client.calls["vector"] == dict(tag=None, limit=50, ef=100, exact=True)
+
+
+def test_etag_and_cache_control_on_200(client):
+    r = client.get("/search", params={"q": "x"})
+    assert r.headers["etag"].startswith('W/"')
+    assert r.headers["cache-control"].startswith("public, max-age=")
+
+
+def test_etag_stable_despite_timings(client):
+    a = client.get("/search", params={"q": "x"})
+    b = client.get("/search", params={"q": "x"})
+    assert a.headers["etag"] == b.headers["etag"]
+    assert a.headers["etag"] != client.get("/search", params={"q": "y"}).headers["etag"]
+    assert a.headers["etag"] != client.get("/search", params={"q": "x", "mode": "keyword"}).headers["etag"]
+
+
+@pytest.mark.parametrize("fmt", ["{}", "{}, W/\"other\"", "*", "{strong}"])
+def test_if_none_match_returns_304(client, fmt):
+    etag = client.get("/search", params={"q": "x"}).headers["etag"]
+    hdr = fmt.format(etag, strong=etag.removeprefix("W/"))
+    r = client.get("/search", params={"q": "x"}, headers={"If-None-Match": hdr})
+    assert r.status_code == 304 and r.content == b""
+    assert r.headers["etag"] == etag and "cache-control" in r.headers
+
+
+def test_if_none_match_mismatch_returns_200(client):
+    r = client.get("/search", params={"q": "x"}, headers={"If-None-Match": 'W/"nope"'})
+    assert r.status_code == 200 and r.json()["results"]
+
+
+def test_etag_changes_when_results_change(client, monkeypatch):
+    old = client.get("/search", params={"q": "x"}).headers["etag"]
+    monkeypatch.setattr(search, "vector_search", lambda *a: [ROW[:1] + ("New title",) + ROW[2:]])
+    r = client.get("/search", params={"q": "x"}, headers={"If-None-Match": old})
+    assert r.status_code == 200 and r.headers["etag"] != old

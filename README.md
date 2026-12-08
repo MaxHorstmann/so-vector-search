@@ -144,6 +144,13 @@ Return id, title, tags, score, URL, rank score and query time in ms.
 
 Also provide `GET /health`.
 
+### HTTP caching
+
+`/search` responses carry a weak `ETag` and `Cache-Control: public, max-age=60` (env `SEARCH_CACHE_MAX_AGE`).
+The ETag hashes the query, mode and results, not the timing fields. A request with a matching
+`If-None-Match` (a list, `*` and weak comparison are supported) gets `304 Not Modified` with no body.
+The search still runs on the server, so a 304 saves bandwidth, not compute.
+
 ## How it works
 
 **Embedding.** `app/embed.py` turns text into a vector: 384 `float32` numbers from
